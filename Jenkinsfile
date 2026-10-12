@@ -1,4 +1,4 @@
-
+```groovy
 pipeline {
     agent any
 
@@ -46,5 +46,53 @@ pipeline {
                 }
             }
         }
+
+        stage('Deploy to EC2') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'bugtracker-ec2-ssh',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
+
+                        tar -czf bugtracker-release.tar.gz \
+                            -C Project app.py requirements.txt templates
+
+                        scp -i "$SSH_KEY" \
+                            -o StrictHostKeyChecking=accept-new \
+                            bugtracker-release.tar.gz \
+                            "$SSH_USER@10.0.1.13:/tmp/bugtracker-release.tar.gz"
+
+                        ssh -i "$SSH_KEY" \
+                            -o StrictHostKeyChecking=accept-new \
+                            "$SSH_USER@10.0.1.13" 'set -eu
+                                APP_DIR=/home/ec2-user/e-bugtracker/Project
+                                RELEASE_DIR=$(mktemp -d /tmp/bugtracker-release.XXXXXX)
+
+                                tar -xzf /tmp/bugtracker-release.tar.gz -C "$RELEASE_DIR"
+
+                                cp "$RELEASE_DIR/app.py" "$APP_DIR/app.py"
+                                cp "$RELEASE_DIR/requirements.txt" "$APP_DIR/requirements.txt"
+                                cp -a "$RELEASE_DIR/templates/." "$APP_DIR/templates/"
+
+                                /home/ec2-user/e-bugtracker/Project/.venv/bin/pip install \
+                                    -r "$APP_DIR/requirements.txt"
+
+                                rm -rf "$RELEASE_DIR"
+                                sudo systemctl restart bugtracker
+                                sudo systemctl is-active --quiet bugtracker
+                                curl -fsS http://127.0.0.1:5000/ >/dev/null
+
+                                echo "Deployment successful"
+                            '
+                    '''
+                }
+            }
+        }
     }
 }
+```

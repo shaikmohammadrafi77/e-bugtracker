@@ -15,13 +15,10 @@ cd e-bugtracker/Project
 python3.9 -m venv venv
 # Activate venv
 source venv/bin/activate
-
 # Install project dependencies
 pip install -r requirements.txt
-
 # Export Flask environment variables
 export FLASK_APP=app.py
 export FLASK_ENV=production
-
 # Run your Flask app
 nohup flask run --host=0.0.0.0 --port=5000 &

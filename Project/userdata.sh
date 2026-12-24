@@ -1,10 +1,7 @@
 #!/bin/bash
-
 # Update the system
 dnf update -y
-
 # Install Python, pip, and git
-
 dnf install -y python3.9 python3.9-pip git
 # Upgrade pip
 python3.9 -m pip install --upgrade pip

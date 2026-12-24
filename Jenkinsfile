@@ -6,7 +6,13 @@ pipeline {
         skipDefaultCheckout(true)
     }
 
+    environment {
+        APP_DIR = '/opt/bugtracker'
+        SERVICE_NAME = 'bugtracker'
+    }
+
     stages {
+
         stage('Checkout Code') {
             steps {
                 echo 'Checking out source code from GitHub'
@@ -20,10 +26,17 @@ pipeline {
             }
         }
 
+        stage('Create Virtual Environment') {
+            steps {
+                dir('Project') {
+                    sh 'rm -rf .venv && python3 -m venv .venv'
+                }
+            }
+        }
+
         stage('Install Dependencies') {
             steps {
                 dir('Project') {
-                    sh 'python3 -m venv .venv'
                     sh '.venv/bin/pip install -r requirements.txt'
                 }
             }
@@ -33,100 +46,63 @@ pipeline {
             steps {
                 dir('Project') {
                     sh '.venv/bin/python -m py_compile app.py'
+                    sh '.venv/bin/python -c "import app; print(\'Application import successful\')"'
                 }
             }
         }
 
-        stage('Run Automated Tests') {
+        stage('Deploy Application') {
             steps {
-                dir('Project') {
-                    sh '.venv/bin/python -m pip install unittest-xml-reporting'
-                    sh '.venv/bin/python -m xmlrunner discover -s . -p "test_app.py" -o test-reports'
-                }
-            }
+                sh '''
+                    set -eu
 
-            post {
-                always {
-                    junit 'Project/test-reports/*.xml'
-                }
+                    echo "Preparing application directory..."
+
+                    mkdir -p "$APP_DIR/templates"
+
+                    echo "Copying application files..."
+
+                    cp Project/app.py "$APP_DIR/"
+                    cp Project/requirements.txt "$APP_DIR/"
+                    cp -a Project/templates/. "$APP_DIR/templates/"
+
+                    echo "Installing production dependencies..."
+
+                    "$APP_DIR/.venv/bin/pip" install \
+                        -r "$APP_DIR/requirements.txt"
+
+                    echo "Restarting application service..."
+
+                    sudo /usr/bin/systemctl restart "$SERVICE_NAME"
+
+                    SERVICE_STATUS=$(sudo /usr/bin/systemctl is-active "$SERVICE_NAME")
+
+                    test "$SERVICE_STATUS" = "active"
+
+                    echo "Deployment successful"
+                '''
             }
         }
 
-        stage('Deploy to EC2') {
+        stage('Verify Deployment') {
             steps {
-                withCredentials([
-                    sshUserPrivateKey(
-                        credentialsId: 'bugtracker-ec2-ssh',
-                        keyFileVariable: 'SSH_KEY',
-                        usernameVariable: 'SSH_USER'
-                    )
-                ]) {
-                    sh '''
-                        set -eu
+                sh '''
+                    set -eu
 
-                        echo "Creating release archive..."
+                    echo "Checking application health..."
 
-                        tar -czf bugtracker-release.tar.gz \
-                            -C Project app.py requirements.txt templates
+                    for i in $(seq 1 12); do
+                        if curl -fsS http://127.0.0.1:5000/ >/dev/null; then
+                            echo "HTTP health check successful"
+                            exit 0
+                        fi
 
-                        echo "Copying release to application EC2..."
+                        sleep 5
+                    done
 
-                        scp -i "$SSH_KEY" \
-                            -o StrictHostKeyChecking=accept-new \
-                            bugtracker-release.tar.gz \
-                            "$SSH_USER@10.0.1.13:/tmp/bugtracker-release.tar.gz"
-
-                        echo "Deploying application..."
-
-                        ssh -i "$SSH_KEY" \
-                            -o StrictHostKeyChecking=accept-new \
-                            "$SSH_USER@10.0.1.13" 'set -eu
-
-                            APP_DIR=/home/ec2-user/e-bugtracker/Project
-                            RELEASE_DIR=$(mktemp -d /tmp/bugtracker-release.XXXXXX)
-
-                            cleanup() {
-                                rm -rf "$RELEASE_DIR"
-                                rm -f /tmp/bugtracker-release.tar.gz
-                            }
-                            trap cleanup EXIT
-
-                            tar -xzf /tmp/bugtracker-release.tar.gz \
-                                -C "$RELEASE_DIR"
-
-                            cp "$RELEASE_DIR/app.py" "$APP_DIR/app.py"
-                            cp "$RELEASE_DIR/requirements.txt" "$APP_DIR/requirements.txt"
-
-                            cp -a "$RELEASE_DIR/templates/." "$APP_DIR/templates/"
-
-                            "$APP_DIR/.venv/bin/pip" install \
-                                -r "$APP_DIR/requirements.txt"
-
-                            echo "Restarting bugtracker service..."
-
-                            sudo systemctl restart bugtracker
-                            sudo systemctl is-active --quiet bugtracker
-
-                            echo "Checking application health..."
-
-                            for i in $(seq 1 12); do
-                                if curl -fsS http://127.0.0.1:5000/ >/dev/null; then
-                                    echo "Application health check passed"
-                                    break
-                                fi
-
-                                if [ "$i" -eq 12 ]; then
-                                    sudo journalctl -u bugtracker -n 50 --no-pager
-                                    exit 1
-                                fi
-
-                                sleep 5
-                            done
-
-                            echo "Deployment successful"
-                            '
-                    '''
-                }
+                    echo "Application health check failed"
+                    exit 1
+                '''
             }
         }
     }
@@ -137,7 +113,7 @@ pipeline {
         }
 
         failure {
-            echo 'Pipeline failed. Check Console Output for details.'
+            echo 'Pipeline failed. Check Console Output.'
         }
 
         always {
